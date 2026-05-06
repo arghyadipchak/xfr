@@ -228,7 +228,8 @@ struct Cli {
     #[arg(long)]
     tcp_nodelay: bool,
 
-    /// TCP congestion control algorithm (e.g. cubic, bbr, reno)
+    /// Congestion control algorithm. For TCP: any kernel-supported name (e.g. cubic, bbr, reno).
+    /// For QUIC: cubic, bbr, or reno
     #[arg(long = "congestion", value_name = "ALGO")]
     congestion: Option<String>,
 
@@ -1032,7 +1033,7 @@ async fn main() -> Result<()> {
                 direction,
                 bitrate: cli.bitrate,
                 tcp_nodelay,
-                tcp_congestion: cli.congestion.clone(),
+                congestion: cli.congestion.clone(),
                 window_size,
                 psk: client_psk,
                 address_family: client_address_family,

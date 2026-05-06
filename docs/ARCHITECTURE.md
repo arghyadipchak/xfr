@@ -346,12 +346,16 @@ Lifecycle:
 
 ### Congestion Control Validation
 
-The `--congestion` algorithm is validated early, before any streams are spawned:
-- **Client**: `tcp::validate_congestion()` probes the kernel with a temporary socket
-  before sending `TestStart`. Invalid algorithms exit immediately with a helpful
-  error listing available algorithms from `/proc/sys/net/ipv4/tcp_available_congestion_control`.
-- **Server**: Same validation in `handle_test_request()` sends `ControlMessage::Error`
-  back to the client (same pattern as stream count validation).
+`--congestion` is validated before any streams are spawned. Validation differs by protocol:
+
+- **TCP**: `tcp::validate_congestion()` probes the kernel with a throwaway socket (`setsockopt(TCP_CONGESTION)`). Invalid algorithms fail immediately with a list of available algorithms from `/proc/sys/net/ipv4/tcp_available_congestion_control`. The server mirrors this in `handle_test_request()`, sending `ControlMessage::Error` on failure.
+- **QUIC**: `quic::validate_congestion()` is a pure string match against the fixed set supported by quinn (`cubic`, `bbr`, `newreno`, `reno`). No kernel probe is needed. The algorithm is applied via `TransportConfig::congestion_controller_factory()` in `create_client_endpoint()` before the QUIC handshake. `reno` is accepted as an alias for `newreno`, consistent with Linux kernel naming.
+
+**QUIC direction caveat**: the server's transport config is committed at `incoming.await` (TLS handshake), before the control stream opens and before `TestStart` arrives. There is no quinn API to change the congestion controller on an established connection, so `--congestion` only takes effect on the sending side:
+
+- **Upload**: client sends — applies in full
+- **Download**: server sends — no effect; server uses its default controller
+- **Bidir**: both send — applies to client→server only; server→client uses the default controller
 
 ### Socket Buffers
 

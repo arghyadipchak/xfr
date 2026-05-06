@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use quinn::{
     ClientConfig, Connection, Endpoint, EndpointConfig, RecvStream, SendStream, ServerConfig,
-    TransportConfig, VarInt,
+    TransportConfig, VarInt, congestion,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -117,10 +117,23 @@ pub fn create_server_endpoint(
     Ok(endpoint)
 }
 
+/// Validate a QUIC congestion control algorithm name.
+///
+/// Quinn supports a fixed set of algorithms. Unlike TCP, this is not
+/// kernel-dependent — validation is a pure string check.
+/// `reno` is accepted as an alias for `newreno` (consistent with Linux kernel naming).
+pub fn validate_congestion(algo: &str) -> Result<(), String> {
+    match algo {
+        "cubic" | "bbr" | "reno" | "newreno" => Ok(()),
+        _ => Err("not supported by QUIC (available: cubic, bbr, reno)".to_string()),
+    }
+}
+
 /// Create a QUIC client endpoint with optional local bind address
 pub fn create_client_endpoint(
     remote_addr: SocketAddr,
     local_bind: Option<SocketAddr>,
+    cong_alg: Option<String>,
 ) -> anyhow::Result<Endpoint> {
     // Client accepts any certificate (xfr uses its own auth mechanism)
     let mut crypto = rustls::ClientConfig::builder()
@@ -133,6 +146,19 @@ pub fn create_client_endpoint(
 
     let mut transport = TransportConfig::default();
     transport.max_concurrent_bidi_streams(VarInt::from_u32(129));
+
+    match cong_alg.as_deref() {
+        Some("cubic") => {
+            transport.congestion_controller_factory(Arc::new(congestion::CubicConfig::default()));
+        }
+        Some("bbr") => {
+            transport.congestion_controller_factory(Arc::new(congestion::BbrConfig::default()));
+        }
+        Some("reno" | "newreno") => {
+            transport.congestion_controller_factory(Arc::new(congestion::NewRenoConfig::default()));
+        }
+        _ => {}
+    }
 
     let quic_crypto = QuicClientConfig::try_from(crypto)?;
     let mut client_config = ClientConfig::new(Arc::new(quic_crypto));

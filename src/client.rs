@@ -75,7 +75,7 @@ pub struct ClientConfig {
     pub direction: Direction,
     pub bitrate: Option<u64>,
     pub tcp_nodelay: bool,
-    pub tcp_congestion: Option<String>,
+    pub congestion: Option<String>,
     pub window_size: Option<usize>,
     /// Pre-shared key for authentication
     pub psk: Option<String>,
@@ -105,7 +105,7 @@ impl Default for ClientConfig {
             direction: Direction::Upload,
             bitrate: None,
             tcp_nodelay: false,
-            tcp_congestion: None,
+            congestion: None,
             window_size: None,
             psk: None,
             address_family: AddressFamily::default(),
@@ -355,11 +355,27 @@ impl Client {
         if self.config.protocol == Protocol::Quic && self.config.bitrate.is_some() {
             warn!("Bitrate limit (-b) not implemented for QUIC; running at full speed");
         }
-        if self.config.protocol != Protocol::Tcp && self.config.tcp_congestion.is_some() {
+        if self.config.congestion.is_some()
+            && self.config.protocol != Protocol::Tcp
+            && self.config.protocol != Protocol::Quic
+        {
             warn!(
-                "--congestion is only supported for TCP; ignoring for {}",
+                "--congestion is only supported for TCP and QUIC; ignoring for {}",
                 self.config.protocol
             );
+        }
+        if self.config.protocol == Protocol::Quic && self.config.congestion.is_some() {
+            match self.config.direction {
+                Direction::Download => warn!(
+                    "--congestion has no effect on QUIC download: the server is the sender and \
+                     its congestion controller is fixed at connection time, before TestStart arrives"
+                ),
+                Direction::Bidir => warn!(
+                    "--congestion only applies to the client\u{2192}server direction for QUIC bidir; \
+                     the server\u{2192}client direction uses the server's default controller"
+                ),
+                Direction::Upload => {}
+            }
         }
 
         // Use QUIC transport if selected
@@ -495,7 +511,7 @@ impl Client {
 
         // Validate congestion algorithm before starting test (TCP only)
         if self.config.protocol == Protocol::Tcp
-            && let Some(ref algo) = self.config.tcp_congestion
+            && let Some(ref algo) = self.config.congestion
         {
             tcp::validate_congestion(algo).map_err(|e| {
                 anyhow::anyhow!("Unsupported congestion control algorithm '{}': {}", algo, e)
@@ -511,7 +527,7 @@ impl Client {
             duration_secs: self.config.duration.as_secs() as u32,
             direction: self.config.direction,
             bitrate: self.config.bitrate,
-            congestion: self.config.tcp_congestion.clone(),
+            congestion: self.config.congestion.clone(),
             mptcp: self.config.mptcp,
             dscp: self.config.dscp,
             window_size: self.config.window_size.map(|w| w as u64),
@@ -925,7 +941,7 @@ impl Client {
             let config = TcpConfig {
                 nodelay: self.config.tcp_nodelay,
                 window_size: self.config.window_size,
-                congestion: self.config.tcp_congestion.clone(),
+                congestion: self.config.congestion.clone(),
                 random_payload: self.config.random_payload,
                 ..Default::default()
             };
@@ -1343,6 +1359,17 @@ impl Client {
         // prior peer's string forward into the TUI display.
         *self.server_version.lock() = None;
 
+        // Validate congestion algorithm before any network activity (mirrors TCP path in run_test)
+        if let Some(ref algo) = self.config.congestion {
+            quic::validate_congestion(algo).map_err(|e| {
+                anyhow::anyhow!(
+                    "Unsupported QUIC congestion control algorithm '{}': {}",
+                    algo,
+                    e
+                )
+            })?;
+        }
+
         // Resolve target address first, then create endpoint with matching address family
         let addr = net::resolve_host(
             &self.config.host,
@@ -1354,7 +1381,11 @@ impl Client {
         .ok_or_else(|| anyhow::anyhow!("No address found for {}", self.config.host))?;
 
         // Create QUIC endpoint with address family matching the target
-        let endpoint = quic::create_client_endpoint(addr, self.config.bind_addr)?;
+        let endpoint = quic::create_client_endpoint(
+            addr,
+            self.config.bind_addr,
+            self.config.congestion.clone(),
+        )?;
 
         info!("Connecting via QUIC to {}...", addr);
         let connection = quic::connect(&endpoint, addr).await?;
@@ -1452,7 +1483,7 @@ impl Client {
             duration_secs: self.config.duration.as_secs() as u32,
             direction: self.config.direction,
             bitrate: self.config.bitrate,
-            congestion: None,
+            congestion: self.config.congestion.clone(),
             mptcp: false,
             dscp: None,        // QUIC manages its own TOS via the transport layer
             window_size: None, // QUIC flow control is handled at the transport layer
